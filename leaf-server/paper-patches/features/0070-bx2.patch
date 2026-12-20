@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CatTeaA <1615856447@qq.com>
+Date: Mon, 21 Dec 2026 02:36:36 +0800
+Subject: [PATCH] bx2
+
+
+diff --git a/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java b/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+index 580c4f199b5a35837042f7d612658c06c55c7663..a1517002efd6ae907f36eea8684c6f05f2d1aaef 100644
+--- a/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
++++ b/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+@@ -263,6 +263,7 @@ public class WorldConfiguration extends ConfigurationPart {
+             public DoubleOr.Default skeletonHorseThunderSpawnChance = DoubleOr.Default.USE_DEFAULT;
+             public boolean ironGolemsCanSpawnInAir = false;
+             public boolean countAllMobsForSpawning = false;
++            public boolean countEndermenHoldingBlocksForSpawning = false;
+             @BelowZeroToEmpty
+             public IntOr.Default monsterSpawnMaxLightLevel = IntOr.Default.USE_DEFAULT;
+             public DuplicateUUID duplicateUuid;
+diff --git a/src/main/java/io/papermc/paper/configuration/type/DespawnRange.java b/src/main/java/io/papermc/paper/configuration/type/DespawnRange.java
+index 093638ded4e35a33f34ef3d0e0fc2175efc5efaf..8c75ca36b7f88d85c78bbd3d2829d04630723faa 100644
+--- a/src/main/java/io/papermc/paper/configuration/type/DespawnRange.java
++++ b/src/main/java/io/papermc/paper/configuration/type/DespawnRange.java
+@@ -28,6 +28,7 @@ public final class DespawnRange {
+     private double preComputedHorizontalLimitSquared; // ac^2
+     private double preComputedHorizontalLimitSquaredOverVerticalLimitSquared; // ac^2/b^2
+     private int preComputedVanillaDefaultLimit;
++    private double preComputedVanillaDefaultLimitSquared;
+ 
+     public DespawnRange(final IntOr.Default generalLimit) {
+         this(generalLimit, generalLimit, false);
+@@ -47,6 +48,7 @@ public final class DespawnRange {
+             throw new SerializationException("Horizontal limit must be greater than 0 for " + identifier);
+         }
+         this.preComputedVanillaDefaultLimit = defaultDistanceLimit;
++        this.preComputedVanillaDefaultLimitSquared = (double) defaultDistanceLimit * defaultDistanceLimit;
+         this.preComputedHorizontalLimitSquared = Math.pow(this.horizontalLimit.or(defaultDistanceLimit), 2);
+         if (!this.horizontalLimit.isDefined() && !this.verticalLimit.isDefined()) {
+             this.preComputedHorizontalLimitSquaredOverVerticalLimitSquared = 1.0;
+@@ -56,11 +58,13 @@ public final class DespawnRange {
+     }
+ 
+     public boolean shouldDespawn(final Shape shape, final double dxSqr, final double dySqr, final double dzSqr, final double dy) {
+-        if (shape == Shape.ELLIPSOID) {
+-            return dxSqr + dzSqr + (dySqr * this.preComputedHorizontalLimitSquaredOverVerticalLimitSquared) > this.preComputedHorizontalLimitSquared;
+-        } else {
+-            return dxSqr + dzSqr > this.preComputedHorizontalLimitSquared || dy > this.verticalLimit.or(this.preComputedVanillaDefaultLimit);
+-        }
++        final double horizontalDistanceSquared = dxSqr + dzSqr;
++        final double horizontalLimitSquared = this.preComputedHorizontalLimitSquared;
++        return switch (shape) {
++            case ELLIPSOID -> horizontalDistanceSquared + dySqr * this.preComputedHorizontalLimitSquaredOverVerticalLimitSquared > horizontalLimitSquared;
++            case CYLINDER -> horizontalDistanceSquared > horizontalLimitSquared || dy > this.verticalLimit.or(this.preComputedVanillaDefaultLimit);
++            case HYBRID -> dxSqr > horizontalLimitSquared || dzSqr > horizontalLimitSquared || dy > this.verticalLimit.or(this.preComputedVanillaDefaultLimit) || horizontalDistanceSquared + dySqr > this.preComputedVanillaDefaultLimitSquared;
++        };
+     }
+ 
+     public boolean wasDefinedViaLongSyntax() {
+@@ -68,7 +72,7 @@ public final class DespawnRange {
+     }
+ 
+     public enum Shape {
+-        CYLINDER, ELLIPSOID
++        CYLINDER, ELLIPSOID, HYBRID
+     }
+ 
+     static final class Serializer implements TypeSerializer<DespawnRange> {
+diff --git a/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java b/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java
+index 3207da45f769e3f6327045351b957a930de73469..41ddeec5d995005e7d2ff506562c2e0925a0e9b6 100644
+--- a/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java
++++ b/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java
+@@ -2266,28 +2266,31 @@ public class CraftEventFactory {
+         return event;
+     }
+ 
+-    public static io.papermc.paper.event.entity.EntityKnockbackEvent callEntityKnockbackEvent(CraftLivingEntity entity, Entity pusher, Entity attacker, io.papermc.paper.event.entity.EntityKnockbackEvent.Cause cause, double force, Vec3 knockback) {
++    public static io.papermc.paper.event.entity.EntityKnockbackEvent callEntityKnockbackEvent(CraftEntity entity, Entity pusher, Entity attacker, io.papermc.paper.event.entity.EntityKnockbackEvent.Cause cause, double force, Vec3 knockback) {
++        final CraftLivingEntity livingEntity = entity instanceof CraftLivingEntity living ? living : null;
+         Vector apiKnockback = CraftVector.toBukkit(knockback);
++        EntityKnockbackEvent legacyEvent = null;
+ 
+-        final Vector currentVelocity = entity.getVelocity();
+-        final Vector legacyFinalKnockback = currentVelocity.clone().add(apiKnockback);
+-        final org.bukkit.event.entity.EntityKnockbackEvent.KnockbackCause legacyCause = org.bukkit.event.entity.EntityKnockbackEvent.KnockbackCause.valueOf(cause.name());
+-        EntityKnockbackEvent legacyEvent;
+-        if (pusher != null) {
+-            legacyEvent = new EntityKnockbackByEntityEvent(entity, pusher.getBukkitEntity(), legacyCause, force, apiKnockback, legacyFinalKnockback);
+-        } else {
+-            legacyEvent = new EntityKnockbackEvent(entity, legacyCause, force, apiKnockback, legacyFinalKnockback);
++        if (livingEntity != null) {
++            final Vector currentVelocity = livingEntity.getVelocity();
++            final Vector legacyFinalKnockback = currentVelocity.clone().add(apiKnockback);
++            final org.bukkit.event.entity.EntityKnockbackEvent.KnockbackCause legacyCause = org.bukkit.event.entity.EntityKnockbackEvent.KnockbackCause.valueOf(cause.name());
++            legacyEvent = pusher != null
++                ? new EntityKnockbackByEntityEvent(livingEntity, pusher.getBukkitEntity(), legacyCause, force, apiKnockback, legacyFinalKnockback)
++                : new EntityKnockbackEvent(livingEntity, legacyCause, force, apiKnockback, legacyFinalKnockback);
++            legacyEvent.callEvent();
++            apiKnockback = legacyEvent.getFinalKnockback().subtract(currentVelocity);
+         }
+-        legacyEvent.callEvent();
+ 
+         final io.papermc.paper.event.entity.EntityKnockbackEvent event;
+-        apiKnockback = legacyEvent.getFinalKnockback().subtract(currentVelocity);
+         if (attacker != null) {
+-            event = new com.destroystokyo.paper.event.entity.EntityKnockbackByEntityEvent(entity, attacker.getBukkitEntity(), cause, (float) force, apiKnockback);
++            event = livingEntity != null
++                ? new com.destroystokyo.paper.event.entity.EntityKnockbackByEntityEvent(livingEntity, attacker.getBukkitEntity(), cause, (float) force, apiKnockback)
++                : new io.papermc.paper.event.entity.EntityPushedByEntityAttackEvent(entity, cause, attacker.getBukkitEntity(), apiKnockback);
+         } else {
+             event = new io.papermc.paper.event.entity.EntityKnockbackEvent(entity, cause, apiKnockback);
+         }
+-        event.setCancelled(legacyEvent.isCancelled());
++        event.setCancelled(legacyEvent != null && legacyEvent.isCancelled());
+         event.callEvent();
+         return event;
+     }
