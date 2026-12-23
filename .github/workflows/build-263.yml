@@ -44,9 +44,6 @@ jobs:
       - name: Create LeafclipJar
         run: ./gradlew createLeafclipJar --stacktrace --no-daemon
 
-      - name: Create LeafclipJar
-        run: ./gradlew createLeafclipJar --stacktrace --no-daemon
-
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:

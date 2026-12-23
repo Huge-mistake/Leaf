@@ -117,6 +117,7 @@ index baa638f53fed63769cfc423eeda77bb4a0efe372..eb7c56a0d7284f7afbab9ab760d33f05
 +    private volatile boolean changingState = false; // Leaf - Async switch connection state
      @Override
      public void handleLoginAcknowledgement(final ServerboundLoginAcknowledgedPacket packet) {
+         Validate.validState(this.state == ServerLoginPacketListenerImpl.State.PROTOCOL_SWITCHING, "Unexpected login acknowledgement packet"); // Paper - validate before handing off to main
 +        // Leaf start - Async switch connection state
 +        if (org.dreeam.leaf.config.modules.network.AlternativeJoin.enabled && !changingState) {
 +            changingState = true;
